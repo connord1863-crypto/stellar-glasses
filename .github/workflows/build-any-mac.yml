@@ -1,0 +1,65 @@
+# Same build, but waits for either kind of free Mac.
+
+name: Build on any Mac
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.mac }}
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the code
+        run: unzip -qo stellar-glasses.zip
+
+      - name: Pick the newest Xcode 26
+        run: |
+          XC=$(ls -d /Applications/Xcode_26*.app | grep -v beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: |
+          curl -fsSL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c
+          unzip -q xcodegen.zip -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+
+      - name: Generate the Xcode project
+        working-directory: ClaudeVision/ios
+        run: |
+          echo "PRODUCT_BUNDLE_IDENTIFIER = com.stellarglasses.app" > Config/Local.xcconfig
+          xcodegen generate
+
+      - name: Build (unsigned)
+        working-directory: ClaudeVision/ios
+        run: |
+          set -o pipefail
+          xcodebuild -project ClaudeVision.xcodeproj -scheme ClaudeVision -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build | tee build.log | grep -E --line-buffered "error:|Resolv|BUILD"
+
+      - name: Show errors
+        if: failure()
+        working-directory: ClaudeVision/ios
+        run: grep "error:" build.log | sort -u | head -20 | sed 's/^/::error::/'
+
+      - name: Package as .ipa
+        working-directory: ClaudeVision/ios
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ClaudeVision.app Payload/
+          zip -qry ClaudeVision.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stellar-iPhone-app-${{ matrix.mac }}
+          path: ClaudeVision/ios/ClaudeVision.ipa
+          retention-days: 30
